@@ -74,9 +74,12 @@
   * Dwell reads \`assets/dwell-services.json\`; a build without that file records and sends nothing.
   */
  @Singleton
-@@ -29,6 +29,8 @@
+@@ -29,6 +29,10 @@
      fun start() {
          Dwell.start(context)
++        // Fail closed until the persisted preference is loaded; clear the cached consent marker.
++        Dwell.setConsent(false)
++        File(context.noBackupFilesDir, "dwell_consent").delete()
          CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
 +            // Existing installs had analytics enabled by default; clear that legacy value once.
 +            settings.migrateAnalyticsToOptIn()
