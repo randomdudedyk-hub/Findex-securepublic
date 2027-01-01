@@ -1,24 +1,27 @@
-# Findex security hardening patch
+# Findex security hardening notes
 
-This branch contains a source patch for the uploaded Findex source archive. It does not contain the full application source tree because the repository's main branch currently contains only a README.
+This branch carries a reviewable source patch for the Findex archive. The repository base currently contains only a README, so the patch is not applied to a complete application tree here.
 
-## Changes in the patch
-- Usage analytics defaults to off.
-- Existing installs have the old default-on analytics preference cleared once and must opt in again.
-- Firebase Crashlytics automatic collection is disabled.
+## Changes
+
+- Usage analytics defaults to off, including a one-time migration that clears the previous default-on setting for existing installs.
+- Dwell consent is forced off immediately during startup, its cached consent marker is cleared, and the current preference is then reapplied after DataStore loads.
+- Firebase Analytics follows the opt-in usage-statistics setting.
+- Firebase Crashlytics automatic collection is disabled in the Android manifest; no crash-reporting opt-in UI is added here.
 - Android app-data backup is disabled.
-- Hardcoded release-signing password fallbacks are removed; release signing requires configured credentials.
-- The usage-statistics description is updated.
+- Hardcoded release-signing password fallbacks are removed. Release signing requires configured credentials; debug builds do not require release signing credentials.
 
 ## Deliberately unchanged
+
 - `android:usesCleartextTraffic="true"` remains because Findex supports HTTP WebDAV and local browser sharing. The local sharing server is plain HTTP and should only be used on a trusted network. A secure transport redesign is still needed.
-- Broad storage and package visibility permissions remain because they support core file-manager, storage-analysis and cleaner functions.
-- Feedback remains user-initiated and includes technical device details disclosed by the form.
+- Broad storage, usage-stats and package-visibility permissions remain because they support core file-manager, storage-analysis and cleaner functions. They need a feature-by-feature review rather than blind removal.
+- Feedback remains user-initiated and includes technical device details disclosed by the feedback flow.
 
-## Validation
-- XML parsing passed.
-- `bash -n build-release.sh` passed.
-- Gradle tests/build could not run because this environment could not resolve `services.gradle.org` to download the configured Gradle distribution.
-- Android 9 runtime testing and native-library/dependency audits remain outstanding.
+## Validation and limitations
 
-The patch is not a security certification and must be applied to the matching Findex source version before building.
+- The patch applies cleanly to the uploaded Findex source archive with `patch --dry-run -p1`.
+- XML parsing and `bash -n build-release.sh` pass.
+- Gradle compilation/tests could not run because the configured Gradle distribution could not be downloaded (`services.gradle.org` could not be resolved); no Android SDK is configured here.
+- Android 9 runtime testing and native-library/third-party dependency audits remain outstanding.
+
+This is a source-hardening change, not a security certification. Apply it to the matching Findex source version and complete build/device tests before release.
