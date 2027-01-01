@@ -1,8 +1,6 @@
-diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index 3f08a4f..46d7908 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
-@@ -77,16 +77,17 @@ android {
+@@ -77,16 +77,17 @@
                  ?: "\${System.getProperty("user.home")}/Keys/aiyu-soft-android-keys.jsk"
              val storePass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
                  ?: keystoreProperties.getProperty("storePassword")
@@ -22,8 +20,6 @@ index 3f08a4f..46d7908 100644
                  storeFile = storeF
                  storePassword = storePass
                  keyAlias = alias
-diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index bfb9a36..a3ecb80 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -24,7 +24,7 @@
@@ -46,8 +42,8 @@ index bfb9a36..a3ecb80 100644
          <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
 +        <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
          <meta-data android:name="google_analytics_adid_collection_enabled" android:value="false" />
-diff --git a/build-release.sh b/build-release.sh
-index b69a90f..97fa9c1 100644
+ 
+         <activity
 --- a/build-release.sh
 +++ b/build-release.sh
 @@ -9,9 +9,12 @@
@@ -62,16 +58,12 @@ index b69a90f..97fa9c1 100644
 +    echo "ERROR: Set ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_PASSWORD before building a release."
 +    exit 1
 +fi
-diff --git a/core/src/main/java/com/aiyu/findex/core/analytics/UsageStats.kt b/core/src/main/java/com/aiyu/findex/core/analytics/UsageStats.kt
-index b9757ec..a0428b1 100644
+ 
+ if [ ! -f "$ANDROID_KEYSTORE_FILE" ]; then
+     echo "ERROR: Keystore file not found at: $ANDROID_KEYSTORE_FILE"
 --- a/core/src/main/java/com/aiyu/findex/core/analytics/UsageStats.kt
 +++ b/core/src/main/java/com/aiyu/findex/core/analytics/UsageStats.kt
-@@ -11,13 +11,12 @@ import kotlinx.coroutines.SupervisorJob
- import kotlinx.coroutines.flow.distinctUntilChanged
- import kotlinx.coroutines.flow.map
- import kotlinx.coroutines.launch
--import java.io.File
- import javax.inject.Inject
+@@ -16,8 +16,8 @@
  import javax.inject.Singleton
  
  /**
@@ -82,38 +74,18 @@ index b9757ec..a0428b1 100644
   * Dwell reads \`assets/dwell-services.json\`; a build without that file records and sends nothing.
   */
  @Singleton
-@@ -28,7 +27,12 @@ class UsageStats @Inject constructor(
-     /** Main thread, from Application.onCreate: Dwell asks to be started there. */
+@@ -29,6 +29,8 @@
      fun start() {
          Dwell.start(context)
-+        // Fail closed before reading persisted settings. A previously opted-in install is
-+        // re-enabled only after DataStore confirms the user's current preference below.
-+        Dwell.setConsent(false)
          CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
 +            // Existing installs had analytics enabled by default; clear that legacy value once.
 +            settings.migrateAnalyticsToOptIn()
              settings.settings.map { it.analytics }.distinctUntilChanged().collect { on ->
                  FirebaseAnalytics.getInstance(context).setAnalyticsCollectionEnabled(on)
                  tell(on)
-@@ -36,13 +40,10 @@ class UsageStats @Inject constructor(
-     }
- 
--    /** Dwell wants the answer only when it changes, not at each start. Not backed up: a new phone tells it again. */
-+    /** Apply the persisted preference on every start; the initial false above prevents a startup window. */
-     private fun tell(on: Boolean) {
--        // Without the connect file the call goes nowhere and must not count as told.
-+        // Without the connect file the call goes nowhere and must not count as consent being applied.
-         if (context.assets.list("")?.contains("dwell-services.json") != true) return
--        val told = File(context.noBackupFilesDir, "dwell_consent")
--        if (told.exists() && told.readText() == on.toString()) return
-         Dwell.setConsent(on)
--        told.writeText(on.toString())
-     }
-diff --git a/core/src/main/java/com/aiyu/findex/core/model/AppSettings.kt b/core/src/main/java/com/aiyu/findex/core/model/AppSettings.kt
-index f2ed4a6..804f1ff 100644
 --- a/core/src/main/java/com/aiyu/findex/core/model/AppSettings.kt
 +++ b/core/src/main/java/com/aiyu/findex/core/model/AppSettings.kt
-@@ -39,8 +39,8 @@ data class AppSettings(
+@@ -39,8 +39,8 @@
      val cleanupReminder: Boolean = false,
      /** Daily storage snapshots for the growth graph. */
      val storageHistory: Boolean = true,
@@ -124,22 +96,33 @@ index f2ed4a6..804f1ff 100644
      /** When to ask for a rating: time and launches since the first open or the last ask. */
      val ratingSince: Long = 0,
      val opens: Int = 0,
-diff --git a/core/src/main/java/com/aiyu/findex/core/settings/SettingsRepository.kt b/core/src/main/java/com/aiyu/findex/core/settings/SettingsRepository.kt
-index 237d0eb..ce1d522 100644
 --- a/core/src/main/java/com/aiyu/findex/core/settings/SettingsRepository.kt
 +++ b/core/src/main/java/com/aiyu/findex/core/settings/SettingsRepository.kt
-@@ -43,6 +43,7 @@ class SettingsRepository @Inject constructor(
+@@ -43,6 +43,7 @@
+         val storageHistory = booleanPreferencesKey("storage_history")
          val textWrap = booleanPreferencesKey("text_wrap")
          val analytics = booleanPreferencesKey("analytics")
 +        val analyticsPrivacyMigrated = booleanPreferencesKey("analytics_privacy_migrated")
          val ratingSince = longPreferencesKey("rating_since")
+         val opens = intPreferencesKey("opens")
+         val ratingAsks = intPreferencesKey("rating_asks")
 @@ -67,7 +68,7 @@
+             updateChannel = p[Keys.updateChannel]?.let { n -> UpdateChannel.entries.firstOrNull { it.name == n } },
              storageHistory = p[Keys.storageHistory] ?: true,
              textWrap = p[Keys.textWrap] ?: true,
 -            analytics = p[Keys.analytics] ?: true,
 +            analytics = p[Keys.analytics] ?: false,
              ratingSince = p[Keys.ratingSince] ?: 0,
+             opens = p[Keys.opens] ?: 0,
+             ratingAsks = p[Keys.ratingAsks] ?: 0,
 @@ -109,6 +110,14 @@
+         it[Keys.opens] = (it[Keys.opens] ?: 0) + 1
+     }
+     suspend fun ratingAsked(now: Long) = edit {
+         it[Keys.ratingAsks] = (it[Keys.ratingAsks] ?: 0) + 1
+         it[Keys.ratingSince] = now
+         it[Keys.opens] = 0
+     }
      suspend fun setRated() = edit { it[Keys.rated] = true }
 +    /** Previous releases enabled usage analytics by default. Require a fresh opt-in after this privacy change. */
 +    suspend fun migrateAnalyticsToOptIn() = edit {
@@ -150,12 +133,16 @@ index 237d0eb..ce1d522 100644
 +    }
 +
      suspend fun setAnalytics(enabled: Boolean) = edit { it[Keys.analytics] = enabled }
-diff --git a/ui/src/main/res/values/strings.xml b/ui/src/main/res/values/strings.xml
-index dfac04d..5718935 100644
+     suspend fun setTextWrap(enabled: Boolean) = edit { it[Keys.textWrap] = enabled }
+     suspend fun setBuiltInViewers(enabled: Boolean) = edit { it[Keys.builtInViewers] = enabled }
 --- a/ui/src/main/res/values/strings.xml
 +++ b/ui/src/main/res/values/strings.xml
 @@ -976,7 +976,7 @@
+     <!-- Analytics & feedback -->
      <string name="settings_analytics_section">Analytics &amp; feedback</string>
      <string name="settings_analytics">Usage statistics</string>
 -    <string name="settings_analytics_desc">Send which screens and features are used, with an approximate city. Never file names or contents. Crash reports are sent even when this is off.</string>
 +    <string name="settings_analytics_desc">When enabled, send which screens and features are used, with an approximate city. File names and contents are not sent.</string>
+     <string name="settings_feedback">Send feedback</string>
+     <string name="settings_feedback_desc">Rate the app, share an idea or report a problem</string>
+     <string name="rate_title">How do you like Findex?</string>
