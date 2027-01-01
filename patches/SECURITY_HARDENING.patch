@@ -1,0 +1,151 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -77,16 +77,17 @@
+                 ?: "\${System.getProperty("user.home")}/Keys/aiyu-soft-android-keys.jsk"
+             val storePass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                 ?: keystoreProperties.getProperty("storePassword")
+-                ?: "akaAiyu@03"
+             val alias = System.getenv("ANDROID_KEY_ALIAS")
+                 ?: keystoreProperties.getProperty("keyAlias")
+                 ?: "findex"
+             val keyPass = System.getenv("ANDROID_KEY_PASSWORD")
+                 ?: keystoreProperties.getProperty("keyPassword")
+-                ?: "akaAiyu@03"
+ 
+             val storeF = file(storeFilePath)
+             if (storeF.exists()) {
++                if (storePass.isNullOrBlank() || keyPass.isNullOrBlank()) {
++                    throw GradleException("Release signing requires ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_PASSWORD (or matching keystore.properties entries). No fallback passwords are used.")
++                }
+                 storeFile = storeF
+                 storePassword = storePass
+                 keyAlias = alias
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -24,7 +24,7 @@
+ 
+     <application
+         android:name=".FindexApp"
+-        android:allowBackup="true"
++        android:allowBackup="false"
+         android:enableOnBackInvokedCallback="true"
+         android:icon="@mipmap/ic_launcher"
+         android:label="@string/app_name"
+@@ -34,9 +34,10 @@
+         android:usesCleartextTraffic="true"
+         android:theme="@style/Theme.Findex.Splash">
+ 
+-        <!-- Off until UsageStats has read the setting, so a "no" also holds for the first start after an update.
+-             Crashlytics has its own switch and is not affected. -->
++        <!-- Telemetry is disabled by default. Usage analytics requires explicit opt-in in Settings.
++             Crash reporting is disabled unless a future, separately disclosed opt-in is implemented. -->
+         <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
++        <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
+         <meta-data android:name="google_analytics_adid_collection_enabled" android:value="false" />
+ 
+         <activity
+--- a/build-release.sh
++++ b/build-release.sh
+@@ -9,9 +9,12 @@
+ 
+ # Key configuration
+ export ANDROID_KEYSTORE_FILE="\${ANDROID_KEYSTORE_FILE:-$HOME/Keys/aiyu-soft-android-keys.jsk}"
+-export ANDROID_KEYSTORE_PASSWORD="\${ANDROID_KEYSTORE_PASSWORD:-akaAiyu@03}"
+ export ANDROID_KEY_ALIAS="\${ANDROID_KEY_ALIAS:-findex}"
+-export ANDROID_KEY_PASSWORD="\${ANDROID_KEY_PASSWORD:-akaAiyu@03}"
++
++if [ -z "\${ANDROID_KEYSTORE_PASSWORD:-}" ] || [ -z "\${ANDROID_KEY_PASSWORD:-}" ]; then
++    echo "ERROR: Set ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_PASSWORD before building a release."
++    exit 1
++fi
+ 
+ if [ ! -f "$ANDROID_KEYSTORE_FILE" ]; then
+     echo "ERROR: Keystore file not found at: $ANDROID_KEYSTORE_FILE"
+--- a/core/src/main/java/com/aiyu/findex/core/analytics/UsageStats.kt
++++ b/core/src/main/java/com/aiyu/findex/core/analytics/UsageStats.kt
+@@ -16,8 +16,8 @@
+ import javax.inject.Singleton
+ 
+ /**
+- * Starts Dwell and keeps its consent, and Firebase Analytics, in line with Settings, "Usage statistics" (on by default).
+- * Crash reports (Firebase Crashlytics) do not follow this setting.
++ * Starts Dwell and keeps its consent, and Firebase Analytics, in line with the opt-in "Usage statistics" setting.
++ * Crash reporting is disabled at the manifest level and is not controlled by this setting.
+  * Dwell reads \`assets/dwell-services.json\`; a build without that file records and sends nothing.
+  */
+ @Singleton
+@@ -29,6 +29,10 @@
+     fun start() {
+         Dwell.start(context)
++        // Fail closed until the persisted preference is loaded; clear the cached consent marker.
++        Dwell.setConsent(false)
++        File(context.noBackupFilesDir, "dwell_consent").delete()
+         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
++            // Existing installs had analytics enabled by default; clear that legacy value once.
++            settings.migrateAnalyticsToOptIn()
+             settings.settings.map { it.analytics }.distinctUntilChanged().collect { on ->
+                 FirebaseAnalytics.getInstance(context).setAnalyticsCollectionEnabled(on)
+                 tell(on)
+--- a/core/src/main/java/com/aiyu/findex/core/model/AppSettings.kt
++++ b/core/src/main/java/com/aiyu/findex/core/model/AppSettings.kt
+@@ -39,8 +39,8 @@
+     val cleanupReminder: Boolean = false,
+     /** Daily storage snapshots for the growth graph. */
+     val storageHistory: Boolean = true,
+-    /** Usage statistics through Dwell and Firebase Analytics, not crash reports; feedback is sent only when the user writes it. */
+-    val analytics: Boolean = true,
++    /** Opt-in usage statistics through Dwell and Firebase Analytics; crash reporting is disabled separately. */
++    val analytics: Boolean = false,
+     /** When to ask for a rating: time and launches since the first open or the last ask. */
+     val ratingSince: Long = 0,
+     val opens: Int = 0,
+--- a/core/src/main/java/com/aiyu/findex/core/settings/SettingsRepository.kt
++++ b/core/src/main/java/com/aiyu/findex/core/settings/SettingsRepository.kt
+@@ -43,6 +43,7 @@
+         val storageHistory = booleanPreferencesKey("storage_history")
+         val textWrap = booleanPreferencesKey("text_wrap")
+         val analytics = booleanPreferencesKey("analytics")
++        val analyticsPrivacyMigrated = booleanPreferencesKey("analytics_privacy_migrated")
+         val ratingSince = longPreferencesKey("rating_since")
+         val opens = intPreferencesKey("opens")
+         val ratingAsks = intPreferencesKey("rating_asks")
+@@ -67,7 +68,7 @@
+             updateChannel = p[Keys.updateChannel]?.let { n -> UpdateChannel.entries.firstOrNull { it.name == n } },
+             storageHistory = p[Keys.storageHistory] ?: true,
+             textWrap = p[Keys.textWrap] ?: true,
+-            analytics = p[Keys.analytics] ?: true,
++            analytics = p[Keys.analytics] ?: false,
+             ratingSince = p[Keys.ratingSince] ?: 0,
+             opens = p[Keys.opens] ?: 0,
+             ratingAsks = p[Keys.ratingAsks] ?: 0,
+@@ -109,6 +110,14 @@
+         it[Keys.opens] = (it[Keys.opens] ?: 0) + 1
+     }
+     suspend fun ratingAsked(now: Long) = edit {
+         it[Keys.ratingAsks] = (it[Keys.ratingAsks] ?: 0) + 1
+         it[Keys.ratingSince] = now
+         it[Keys.opens] = 0
+     }
+     suspend fun setRated() = edit { it[Keys.rated] = true }
++    /** Previous releases enabled usage analytics by default. Require a fresh opt-in after this privacy change. */
++    suspend fun migrateAnalyticsToOptIn() = edit {
++        if (it[Keys.analyticsPrivacyMigrated] != true) {
++            it[Keys.analytics] = false
++            it[Keys.analyticsPrivacyMigrated] = true
++        }
++    }
++
+     suspend fun setAnalytics(enabled: Boolean) = edit { it[Keys.analytics] = enabled }
+     suspend fun setTextWrap(enabled: Boolean) = edit { it[Keys.textWrap] = enabled }
+     suspend fun setBuiltInViewers(enabled: Boolean) = edit { it[Keys.builtInViewers] = enabled }
+--- a/ui/src/main/res/values/strings.xml
++++ b/ui/src/main/res/values/strings.xml
+@@ -976,7 +976,7 @@
+     <!-- Analytics & feedback -->
+     <string name="settings_analytics_section">Analytics &amp; feedback</string>
+     <string name="settings_analytics">Usage statistics</string>
+-    <string name="settings_analytics_desc">Send which screens and features are used, with an approximate city. Never file names or contents. Crash reports are sent even when this is off.</string>
++    <string name="settings_analytics_desc">When enabled, send which screens and features are used, with an approximate city. File names and contents are not sent.</string>
+     <string name="settings_feedback">Send feedback</string>
+     <string name="settings_feedback_desc">Rate the app, share an idea or report a problem</string>
+     <string name="rate_title">How do you like Findex?</string>
