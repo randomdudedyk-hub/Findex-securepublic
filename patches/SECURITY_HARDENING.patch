@@ -61,8 +61,15 @@ diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
 index bfb9a36..a3ecb80 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
-@@ -24,7 +24,7 @@ android:allowBackup="true"
+@@ -24,7 +24,7 @@
+ 
+     <application
+         android:name=".FindexApp"
+-        android:allowBackup="true"
 +        android:allowBackup="false"
+         android:enableOnBackInvokedCallback="true"
+         android:icon="@mipmap/ic_launcher"
+         android:label="@string/app_name"
 @@ -34,9 +34,10 @@
          android:usesCleartextTraffic="true"
          android:theme="@style/Theme.Findex.Splash">
@@ -74,11 +81,13 @@ index bfb9a36..a3ecb80 100644
          <meta-data android:name="firebase_analytics_collection_enabled" android:value="false" />
 +        <meta-data android:name="firebase_crashlytics_collection_enabled" android:value="false" />
          <meta-data android:name="google_analytics_adid_collection_enabled" android:value="false" />
+ 
+         <activity
 diff --git a/build-release.sh b/build-release.sh
 index b69a90f..97fa9c1 100644
 --- a/build-release.sh
 +++ b/build-release.sh
-@@ -9,9 +9,12 @@
+@@ -9,9 +9,12 @@ echo "=== Findex Release APK Builder ==="
  
  # Key configuration
  export ANDROID_KEYSTORE_FILE="\${ANDROID_KEYSTORE_FILE:-$HOME/Keys/aiyu-soft-android-keys.jsk}"
@@ -90,18 +99,31 @@ index b69a90f..97fa9c1 100644
 +    echo "ERROR: Set ANDROID_KEYSTORE_PASSWORD and ANDROID_KEY_PASSWORD before building a release."
 +    exit 1
 +fi
+ 
+ if [ ! -f "$ANDROID_KEYSTORE_FILE" ]; then
+     echo "ERROR: Keystore file not found at: $ANDROID_KEYSTORE_FILE"
 diff --git a/core/src/main/java/com/aiyu/findex/core/analytics/UsageStats.kt b/core/src/main/java/com/aiyu/findex/core/analytics/UsageStats.kt
 index b9757ec..a0428b1 100644
 --- a/core/src/main/java/com/aiyu/findex/core/analytics/UsageStats.kt
 +++ b/core/src/main/java/com/aiyu/findex/core/analytics/UsageStats.kt
-@@ -11,13 +11,12 @@
+@@ -11,13 +11,12 @@ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.launch
 -import java.io.File
-@@ -16,8 +15,8 @@
+ import javax.inject.Inject
+ import javax.inject.Singleton
+ 
+ /**
 - * Starts Dwell and keeps its consent, and Firebase Analytics, in line with Settings, "Usage statistics" (on by default).
 - * Crash reports (Firebase Crashlytics) do not follow this setting.
 + * Starts Dwell and keeps its consent, and Firebase Analytics, in line with the opt-in "Usage statistics" setting.
 + * Crash reporting is disabled at the manifest level and is not controlled by this setting.
-@@ -28,7 +27,12 @@
+  * Dwell reads \`assets/dwell-services.json\`; a build without that file records and sends nothing.
+  */
+ @Singleton
+@@ -28,7 +27,12 @@ class UsageStats @Inject constructor(
+     /** Main thread, from Application.onCreate: Dwell asks to be started there. */
      fun start() {
          Dwell.start(context)
 +        // Fail closed before reading persisted settings. A previously opted-in install is
@@ -110,7 +132,12 @@ index b9757ec..a0428b1 100644
          CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
 +            // Existing installs had analytics enabled by default; clear that legacy value once.
 +            settings.migrateAnalyticsToOptIn()
-@@ -36,13 +40,10 @@
+             settings.settings.map { it.analytics }.distinctUntilChanged().collect { on ->
+                 FirebaseAnalytics.getInstance(context).setAnalyticsCollectionEnabled(on)
+                 tell(on)
+@@ -36,13 +40,10 @@ class UsageStats @Inject constructor(
+     }
+ 
 -    /** Dwell wants the answer only when it changes, not at each start. Not backed up: a new phone tells it again. */
 +    /** Apply the persisted preference on every start; the initial false above prevents a startup window. */
      private fun tell(on: Boolean) {
@@ -121,10 +148,27 @@ index b9757ec..a0428b1 100644
 -        if (told.exists() && told.readText() == on.toString()) return
          Dwell.setConsent(on)
 -        told.writeText(on.toString())
-@@ -39,8 +39,8 @@
+     }
+diff --git a/core/src/main/java/com/aiyu/findex/core/model/AppSettings.kt b/core/src/main/java/com/aiyu/findex/core/model/AppSettings.kt
+index f2ed4a6..804f1ff 100644
+--- a/core/src/main/java/com/aiyu/findex/core/model/AppSettings.kt
++++ b/core/src/main/java/com/aiyu/findex/core/model/AppSettings.kt
+@@ -39,8 +39,8 @@ data class AppSettings(
+     val cleanupReminder: Boolean = false,
+     /** Daily storage snapshots for the growth graph. */
+     val storageHistory: Boolean = true,
+-    /** Usage statistics through Dwell and Firebase Analytics, not crash reports; feedback is sent only when the user writes it. */
 -    val analytics: Boolean = true,
++    /** Opt-in usage statistics through Dwell and Firebase Analytics; crash reporting is disabled separately. */
 +    val analytics: Boolean = false,
-@@ -43,6 +43,7 @@
+     /** When to ask for a rating: time and launches since the first open or the last ask. */
+     val ratingSince: Long = 0,
+     val opens: Int = 0,
+diff --git a/core/src/main/java/com/aiyu/findex/core/settings/SettingsRepository.kt b/core/src/main/java/com/aiyu/findex/core/settings/SettingsRepository.kt
+index 237d0eb..ce1d522 100644
+--- a/core/src/main/java/com/aiyu/findex/core/settings/SettingsRepository.kt
++++ b/core/src/main/java/com/aiyu/findex/core/settings/SettingsRepository.kt
+@@ -43,6 +43,7 @@ class SettingsRepository @Inject constructor(
          val analytics = booleanPreferencesKey("analytics")
 +        val analyticsPrivacyMigrated = booleanPreferencesKey("analytics_privacy_migrated")
 @@ -67,7 +68,7 @@
